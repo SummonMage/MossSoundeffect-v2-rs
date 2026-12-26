@@ -89,13 +89,28 @@ fn text_shards(directory: &Path) -> Result<Vec<PathBuf>> {
 fn text_model(config: &qwen3::Config, shards: &[PathBuf]) -> Result<qwen3::Model> {
     // SAFETY: the caller keeps the mapped local weights immutable during inference.
     let vb = unsafe { VarBuilder::from_mmaped_safetensors(shards, DType::F32, &Device::Cpu)? };
-    // Hugging Face saves Qwen3Model at the root, Qwen3ForCausalLM under "model".
+    text_model_from_builder(config, vb)
+}
+
+fn text_model_from_builder(config: &qwen3::Config, vb: VarBuilder) -> Result<qwen3::Model> {
+    // Candle already prepends "model." for Qwen3ForCausalLM. Only bare
+    // Qwen3Model checkpoints need a name translation.
     let vb = if vb.contains_tensor("model.embed_tokens.weight") {
-        vb.pp("model")
-    } else {
         vb
+    } else {
+        vb.rename_f(|name| name.strip_prefix("model.").unwrap_or(name).to_owned())
     };
     Ok(qwen3::Model::new(config, vb)?)
+}
+
+fn validate_transformer(cfg: &dit::Config) -> Result<()> {
+    let architecture = (cfg.dim, cfg.ffn_dim, cfg.num_heads, cfg.num_layers);
+    ensure!(
+        cfg.in_dim == 128 && cfg.text_dim == 2048 && cfg.freq_dim == 256 && cfg.eps > 0.
+            && matches!(architecture, (1408, 7168, 11, 28) | (1536, 8960, 12, 30)),
+        "expected a supported MOSS-SoundEffect-v2.0 transformer"
+    );
+    Ok(())
 }
 
 /// Generate a mono waveform using the official v2.0 files. Keep the files
@@ -107,9 +122,7 @@ pub fn generate(weights: &Path, r: &Request<'_>) -> Result<Vec<f32>> {
     ensure!(r.guidance.is_finite(), "guidance must be finite");
     let sigmas = schedule(r.steps, r.shift)?;
     let cfg: dit::Config = config(&weights.join("transformer/config.json"))?;
-    ensure!(cfg.in_dim == 128 && cfg.text_dim == 2048 && cfg.dim == 1408 &&
-        cfg.num_heads == 11 && cfg.num_layers == 28 && cfg.freq_dim == 256 &&
-        cfg.ffn_dim == 7168 && cfg.eps > 0., "expected MOSS-SoundEffect-v2.0 1B transformer");
+    validate_transformer(&cfg)?;
     let mut text_cfg: qwen3::Config = config(&weights.join("text_encoder/config.json"))?;
     ensure!(text_cfg.hidden_size == cfg.text_dim && text_cfg.max_position_embeddings >= TEXT_LEN,
         "incompatible Qwen3 config");
@@ -180,6 +193,21 @@ mod tests {
     use tokenizers::models::wordlevel::WordLevel;
 
     #[test]
+    fn transformer_architectures() {
+        let mut cfg = dit::Config {
+            dim: 1536, in_dim: 128, ffn_dim: 8960, freq_dim: 256, text_dim: 2048,
+            num_heads: 12, num_layers: 30, eps: 1e-6,
+        };
+        assert!(validate_transformer(&cfg).is_ok());
+        cfg.num_layers = 28;
+        assert!(validate_transformer(&cfg).is_err());
+        let mut legacy = dit::Config { dim: 1408, ffn_dim: 7168, num_heads: 11, ..cfg };
+        assert!(validate_transformer(&legacy).is_ok());
+        legacy.in_dim = 64;
+        assert!(validate_transformer(&legacy).is_err());
+    }
+
+    #[test]
     fn duration_suffix() {
         assert_eq!(duration_prompt("car   horn ", 3.), "car horn duration: 3.0s");
         assert_eq!(duration_prompt("bell", 0.2), "bell duration: 0.2s");
@@ -205,6 +233,12 @@ mod tests {
         let vars = VarMap::new();
         let vb = VarBuilder::from_varmap(&vars, DType::F32, &Device::Cpu);
         let qwen = qwen3::Model::new(&cfg, vb.pp("text"))?;
+        for prefix in ["text.", "text.model."] {
+            let tensors = vars.data().lock().unwrap().iter().map(|(name, var)| {
+                (name.strip_prefix(prefix).unwrap().to_owned(), var.as_tensor().clone())
+            }).collect();
+            text_model_from_builder(&cfg, VarBuilder::from_tensors(tensors, DType::F32, &Device::Cpu))?;
+        }
         let dit = dit::Dit::load(vb.pp("dit"), &dit_cfg, 3)?;
         let z = noise(2, 3, 123)?;
         // Register decoder parameters for deterministic initialization.
