@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "executable": "moss-soundeffect",
+  "operations": {
+    "moss-soundeffect.generate": {
+      "args": ["--prompt", "$prompt", "--seed", "$seed", "--output", "!result.wav"],
+      "params": {"prompt": "string", "seed": "u32"}
+    }
+  }
+}

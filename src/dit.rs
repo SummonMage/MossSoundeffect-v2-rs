@@ -1,6 +1,7 @@
 //! WanAudioDiT using the released diffusers safetensors names.
 use candle_core::{D, Device, Result, Tensor};
 use candle_nn::{LayerNorm, Linear, RmsNorm, VarBuilder, layer_norm, linear, ops, rms_norm, rotary_emb};
+use mage_inference::candle09::{Linear as Projection, linear as projection};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -30,10 +31,10 @@ fn frequencies(width: usize, positions: impl Iterator<Item = f64>) -> Result<(Te
 }
 
 struct Attention {
-    q: Linear,
-    k: Linear,
-    v: Linear,
-    out: Linear,
+    q: Projection,
+    k: Projection,
+    v: Projection,
+    out: Projection,
     norm_q: RmsNorm,
     norm_k: RmsNorm,
     heads: usize,
@@ -43,10 +44,10 @@ impl Attention {
     fn load(vb: VarBuilder, cfg: &Config) -> Result<Self> {
         let d = cfg.dim;
         Ok(Self {
-            q: linear(d, d, vb.pp("to_q"))?,
-            k: linear(d, d, vb.pp("to_k"))?,
-            v: linear(d, d, vb.pp("to_v"))?,
-            out: linear(d, d, vb.pp("to_out.0"))?,
+            q: projection(d, d, vb.pp("to_q"))?,
+            k: projection(d, d, vb.pp("to_k"))?,
+            v: projection(d, d, vb.pp("to_v"))?,
+            out: projection(d, d, vb.pp("to_out.0"))?,
             norm_q: rms_norm(d, cfg.eps, vb.pp("norm_q"))?,
             norm_k: rms_norm(d, cfg.eps, vb.pp("norm_k"))?,
             heads: cfg.num_heads,
@@ -78,8 +79,8 @@ struct Block {
     self_attn: Attention,
     cross_attn: Attention,
     cross_norm: LayerNorm,
-    ff_in: Linear,
-    ff_out: Linear,
+    ff_in: Projection,
+    ff_out: Projection,
     table: Tensor,
 }
 
@@ -90,8 +91,8 @@ impl Block {
             self_attn: Attention::load(vb.pp("attn1"), cfg)?,
             cross_attn: Attention::load(vb.pp("attn2"), cfg)?,
             cross_norm: layer_norm(d, cfg.eps, vb.pp("norm2"))?,
-            ff_in: linear(d, cfg.ffn_dim, vb.pp("ffn.net.0.proj"))?,
-            ff_out: linear(cfg.ffn_dim, d, vb.pp("ffn.net.2"))?,
+            ff_in: projection(d, cfg.ffn_dim, vb.pp("ffn.net.0.proj"))?,
+            ff_out: projection(cfg.ffn_dim, d, vb.pp("ffn.net.2"))?,
             table: vb.get((1, 6, d), "scale_shift_table")?,
         })
     }

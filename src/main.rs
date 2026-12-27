@@ -27,6 +27,7 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    let _session = mage_inference::runtime::Session::enter().map_err(anyhow::Error::msg)?;
     let request = Request {
         prompt: &args.prompt,
         seed: args.seed,
