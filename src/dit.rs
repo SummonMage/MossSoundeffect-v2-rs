@@ -1,7 +1,7 @@
 //! WanAudioDiT using the released diffusers safetensors names.
-use candle_core::{D, Device, Result, Tensor};
-use candle_nn::{LayerNorm, Linear, RmsNorm, VarBuilder, layer_norm, linear, ops, rms_norm, rotary_emb};
-use mage_inference::candle09::{Linear as Projection, linear as projection};
+use candle_core::{D, Result, Tensor};
+use candle_nn::{LayerNorm, RmsNorm, VarBuilder, layer_norm, rms_norm, rotary_emb};
+use mage_inference::candle09::{self, Linear, Linear as Projection, dense as linear, linear as projection};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -27,7 +27,8 @@ fn frequencies(width: usize, positions: impl Iterator<Item = f64>) -> Result<(Te
         }
     }
     let shape = (cos.len() / (width/2), width / 2);
-    Ok((Tensor::from_vec(cos, shape, &Device::Cpu)?, Tensor::from_vec(sin, shape, &Device::Cpu)?))
+    let device = candle09::device()?;
+    Ok((Tensor::from_vec(cos, shape, &device)?, Tensor::from_vec(sin, shape, &device)?))
 }
 
 struct Attention {
@@ -65,8 +66,7 @@ impl Attention {
             q = rotary_emb::rope_i(&q, cos, sin)?;
             k = rotary_emb::rope_i(&k, cos, sin)?;
         }
-        let scores = (q.matmul(&k.t()?)? / (width as f64).sqrt())?;
-        ops::softmax_last_dim(&scores)?.matmul(&v)?.transpose(1, 2)?
+        candle09::attention(&q, &k, &v, (width as f64).sqrt().recip(), None, false)?.transpose(1, 2)?
             .reshape((b, n, d))?.apply(&self.out)
     }
 }
@@ -133,7 +133,7 @@ impl Dit {
             Ok([linear(input, d, v.pp("linear_1"))?, linear(d, d, v.pp("linear_2"))?])
         };
         Ok(Self {
-            patch: Linear::new(w, Some(b)),
+            patch: Linear::dense(w, Some(b)),
             text: embed("text_embedder", cfg.text_dim)?,
             time: embed("time_embedder", cfg.freq_dim)?,
             time_proj: linear(d, d * 6, c.pp("time_proj"))?,

@@ -3,7 +3,10 @@
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf}};
 
 use anyhow::{Context, Result, ensure};
-use candle_core::{DType, Device, Tensor};
+use candle_core::{DType, Tensor};
+#[cfg(test)]
+use candle_core::Device;
+use mage_inference::candle09::device;
 use candle_nn::VarBuilder;
 use candle_transformers::models::qwen3;
 use mage_inference::noise::Noise;
@@ -39,7 +42,7 @@ fn encode(
     let tokens = tokenizer.encode(prompt, true).map_err(anyhow::Error::msg)?;
     let len = tokens.len().min(TEXT_LEN);
     ensure!(len > 0, "empty token sequence");
-    let ids = Tensor::new(&tokens.get_ids()[..len], &Device::Cpu)?.unsqueeze(0)?;
+    let ids = Tensor::new(&tokens.get_ids()[..len], &device()?)?.unsqueeze(0)?;
     // Qwen3 is causal: trailing padding cannot affect any real token.
     Ok(model.forward(&ids, 0)?.pad_with_zeros(1, 0, TEXT_LEN - len)?)
 }
@@ -88,7 +91,7 @@ fn text_shards(directory: &Path) -> Result<Vec<PathBuf>> {
 
 fn text_model(config: &qwen3::Config, shards: &[PathBuf]) -> Result<qwen3::Model> {
     // SAFETY: the caller keeps the mapped local weights immutable during inference.
-    let vb = unsafe { VarBuilder::from_mmaped_safetensors(shards, DType::F32, &Device::Cpu)? };
+    let vb = unsafe { VarBuilder::from_mmaped_safetensors(shards, DType::F32, &device()?)? };
     text_model_from_builder(config, vb)
 }
 
@@ -133,7 +136,7 @@ pub fn generate(weights: &Path, r: &Request<'_>) -> Result<Vec<f32>> {
     for path in [&transformer, &vae] {
         ensure!(path.is_file(), "missing {}", path.display());
     }
-    let decoder = VarBuilder::from_pth_with_state(&vae, DType::F32, "state_dict", &Device::Cpu)
+    let decoder = VarBuilder::from_pth_with_state(&vae, DType::F32, "state_dict", &device()?)
         .context("read DAC archive")?;
     ensure!(decoder.contains_tensor("post_quant_conv.weight"), "missing DAC state_dict");
     let text = {
@@ -148,7 +151,7 @@ pub fn generate(weights: &Path, r: &Request<'_>) -> Result<Vec<f32>> {
     let frames = WINDOW_SECONDS * SAMPLE_RATE / dac::HOP;
     let z = {
         // SAFETY: same immutable checkpoint requirement as the text encoder.
-        let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[transformer], DType::F32, &Device::Cpu)? };
+        let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[transformer], DType::F32, &device()?)? };
         let model = dit::Dit::load(vb, &cfg, frames)?;
         denoise(&model, &text, noise(cfg.in_dim, frames, r.seed)?, &sigmas, r.guidance)?
     };
@@ -183,7 +186,7 @@ fn schedule(steps: usize, shift: f64) -> Result<Vec<f64>> {
 }
 
 fn noise(channels: usize, frames: usize, seed: u32) -> Result<Tensor> {
-    Ok(Tensor::from_vec(Noise::new(seed).latent(channels * frames), (1, channels, frames), &Device::Cpu)?)
+    Ok(Tensor::from_vec(Noise::new(seed).latent(channels * frames), (1, channels, frames), &device()?)?)
 }
 
 #[cfg(test)]
